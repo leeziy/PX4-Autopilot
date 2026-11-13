@@ -70,7 +70,7 @@ WorkItem::~WorkItem()
 bool WorkItem::Init(const wq_config_t &config)
 {
 #if defined(CONFIG_MODULES_TRIGGER_BRIDGE)
-	ManualTriggerLock lock;
+	TriggerRegistryLock lock;
 #endif
 	// clear any existing first
 	Deinit();
@@ -90,7 +90,7 @@ bool WorkItem::Init(const wq_config_t &config)
 void WorkItem::Deinit()
 {
 #if defined(CONFIG_MODULES_TRIGGER_BRIDGE)
-	ManualTriggerLock lock;
+	TriggerRegistryLock lock;
 #endif
 
 	// remove any currently queued work
@@ -108,10 +108,6 @@ void WorkItem::Deinit()
 
 void WorkItem::ScheduleClear()
 {
-#if defined(CONFIG_MODULES_TRIGGER_BRIDGE)
-	ManualTriggerLock lock;
-#endif
-
 	if (_wq != nullptr) {
 		_wq->Remove(this);
 	}

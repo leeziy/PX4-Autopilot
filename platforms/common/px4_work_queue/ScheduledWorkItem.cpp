@@ -46,6 +46,10 @@ ScheduledWorkItem::~ScheduledWorkItem()
 	if (_call.arg != nullptr) {
 		ScheduleClear();
 	}
+
+#if defined(CONFIG_MODULES_TRIGGER_BRIDGE)
+	pthread_mutex_destroy(&_schedule_mutex);
+#endif
 }
 
 void ScheduledWorkItem::schedule_trampoline(void *arg)
@@ -57,7 +61,7 @@ void ScheduledWorkItem::schedule_trampoline(void *arg)
 void ScheduledWorkItem::ScheduleDelayed(uint32_t delay_us)
 {
 #if defined(CONFIG_MODULES_TRIGGER_BRIDGE)
-	ManualTriggerLock lock;
+	TriggerTimerLock lock(_schedule_mutex);
 	_requested_schedule = ScheduleKind::Delayed;
 	_requested_time = delay_us;
 
@@ -71,7 +75,7 @@ void ScheduledWorkItem::ScheduleDelayed(uint32_t delay_us)
 void ScheduledWorkItem::ScheduleOnInterval(uint32_t interval_us, uint32_t delay_us)
 {
 #if defined(CONFIG_MODULES_TRIGGER_BRIDGE)
-	ManualTriggerLock lock;
+	TriggerTimerLock lock(_schedule_mutex);
 	_requested_schedule = ScheduleKind::Interval;
 	_requested_interval = interval_us;
 	_requested_time = delay_us;
@@ -86,7 +90,7 @@ void ScheduledWorkItem::ScheduleOnInterval(uint32_t interval_us, uint32_t delay_
 void ScheduledWorkItem::ScheduleAt(hrt_abstime time_us)
 {
 #if defined(CONFIG_MODULES_TRIGGER_BRIDGE)
-	ManualTriggerLock lock;
+	TriggerTimerLock lock(_schedule_mutex);
 	_requested_schedule = ScheduleKind::At;
 	_requested_time = time_us;
 
@@ -100,7 +104,7 @@ void ScheduledWorkItem::ScheduleAt(hrt_abstime time_us)
 void ScheduledWorkItem::ScheduleClear()
 {
 #if defined(CONFIG_MODULES_TRIGGER_BRIDGE)
-	ManualTriggerLock lock;
+	TriggerTimerLock lock(_schedule_mutex);
 	_requested_schedule = ScheduleKind::None;
 #endif
 	// first clear any scheduled hrt call, then remove the item from the runnable queue
@@ -111,19 +115,28 @@ void ScheduledWorkItem::ScheduleClear()
 #if defined(CONFIG_MODULES_TRIGGER_BRIDGE)
 void ScheduledWorkItem::CancelAutomaticSchedule()
 {
+	TriggerTimerLock lock(_schedule_mutex);
 	hrt_cancel(&_call);
 }
 
 void ScheduledWorkItem::ResumeAutomaticSchedule()
 {
+	TriggerTimerLock lock(_schedule_mutex);
+
+	if (!AutomaticSchedulingAllowed()) { return; }
+
 	// Keep scheduling intent even when MANUAL suppressed actual timer arming.
 	// MixingOutput may use a periodic fallback that a single native kick cannot re-arm.
 	switch (_requested_schedule) {
-	case ScheduleKind::Delayed: ScheduleDelayed(static_cast<uint32_t>(_requested_time)); break;
+	case ScheduleKind::Delayed:
+		hrt_call_after(&_call, static_cast<uint32_t>(_requested_time), schedule_trampoline, this);
+		break;
 
-	case ScheduleKind::Interval: ScheduleOnInterval(_requested_interval, static_cast<uint32_t>(_requested_time)); break;
+	case ScheduleKind::Interval:
+		hrt_call_every(&_call, static_cast<uint32_t>(_requested_time), _requested_interval, schedule_trampoline, this);
+		break;
 
-	case ScheduleKind::At: ScheduleAt(_requested_time); break;
+	case ScheduleKind::At: hrt_call_at(&_call, _requested_time, schedule_trampoline, this); break;
 
 	case ScheduleKind::None: break;
 	}

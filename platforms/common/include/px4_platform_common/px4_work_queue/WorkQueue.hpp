@@ -62,7 +62,11 @@ public:
 	bool Attach(WorkItem *item);
 	void Detach(WorkItem *item);
 
+#if defined(CONFIG_MODULES_TRIGGER_BRIDGE)
+	void Add(WorkItem *item, bool manual = false, bool stopping = false);
+#else
 	void Add(WorkItem *item);
+#endif
 	void Remove(WorkItem *item);
 
 	void Clear();

@@ -3,6 +3,8 @@
 
 #include <px4_platform_common/px4_config.h>
 #include <stdint.h>
+#include <atomic>
+#include <pthread.h>
 
 namespace px4
 {
@@ -37,20 +39,30 @@ enum class TriggerResult : uint8_t {
 	BadCommand = 8,
 };
 
-// Optional POSIX feature. All participants take this lock BEFORE a WorkQueue lock.
-// Recursive because lifecycle and timer helpers reuse normal WorkItem APIs.
-class ManualTriggerLock
+// Low-frequency registry/lifecycle operations only. Never used by dispatch or callbacks.
+class TriggerRegistryLock
 {
 public:
-	ManualTriggerLock();
-	~ManualTriggerLock();
-	ManualTriggerLock(const ManualTriggerLock &) = delete;
-	ManualTriggerLock &operator=(const ManualTriggerLock &) = delete;
+	TriggerRegistryLock();
+	~TriggerRegistryLock();
+	TriggerRegistryLock(const TriggerRegistryLock &) = delete;
+	TriggerRegistryLock &operator=(const TriggerRegistryLock &) = delete;
+};
+
+// Timer intent and arming are serialized only with operations on the same item.
+class TriggerTimerLock
+{
+public:
+	explicit TriggerTimerLock(pthread_mutex_t &mutex) : _mutex(mutex) { pthread_mutex_lock(&_mutex); }
+	~TriggerTimerLock() { pthread_mutex_unlock(&_mutex); }
+	TriggerTimerLock(const TriggerTimerLock &) = delete;
+	TriggerTimerLock &operator=(const TriggerTimerLock &) = delete;
+private:
+	pthread_mutex_t &_mutex;
 };
 
 struct TriggerRunTicket {
 	int slot{-1};
-	uint64_t generation{0};
 };
 
 } // namespace px4

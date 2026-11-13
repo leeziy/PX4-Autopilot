@@ -126,9 +126,24 @@ void WorkQueue::Detach(WorkItem *item)
 	}
 }
 
+#if defined(CONFIG_MODULES_TRIGGER_BRIDGE)
+void WorkQueue::Add(WorkItem *item, bool manual, bool stopping)
+#else
 void WorkQueue::Add(WorkItem *item)
+#endif
 {
 	work_lock();
+
+#if defined(CONFIG_MODULES_TRIGGER_BRIDGE)
+
+	// Check under the existing queue lock, so mode changes followed by Remove()
+	// cannot be overtaken by an automatic insertion that checked an old mode.
+	if (!item->TriggerSchedulingAllowed(manual, stopping)) {
+		work_unlock();
+		return;
+	}
+
+#endif
 
 #if defined(ENABLE_LOCKSTEP_SCHEDULER)
 
@@ -178,18 +193,15 @@ void WorkQueue::Run()
 		// loop as the wait may be interrupted by a signal
 		do {} while (px4_sem_wait(&_process_lock) != 0);
 
-		// Never take the trigger lock while holding a queue lock.
 		for (;;) {
 			WorkItem *work = nullptr;
 			TriggerRunTicket ticket;
 			{
-				ManualTriggerLock trigger_lock;
 				work_lock();
 				work = _q.pop();
 
 				if (work) {
 					ticket = work->BeginTriggerRun();
-					work->RunPreamble();
 				}
 
 #if defined(ENABLE_LOCKSTEP_SCHEDULER)
@@ -205,6 +217,7 @@ void WorkQueue::Run()
 
 			if (!work) { break; }
 
+			work->RunPreamble();
 			work->Run();
 			// Run() may delete the object. Only the independent registry ticket is used.
 			WorkItem::EndTriggerRun(ticket);

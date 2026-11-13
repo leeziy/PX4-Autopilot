@@ -7,81 +7,104 @@
 
 namespace
 {
-pthread_mutex_t trigger_mutex;
-pthread_once_t trigger_once = PTHREAD_ONCE_INIT;
+pthread_mutex_t registry_mutex;
+pthread_once_t registry_once = PTHREAD_ONCE_INIT;
 
 void init_mutex()
 {
 	pthread_mutexattr_t attr;
 	pthread_mutexattr_init(&attr);
 	pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
-	pthread_mutex_init(&trigger_mutex, &attr);
+	pthread_mutex_init(&registry_mutex, &attr);
 	pthread_mutexattr_destroy(&attr);
 }
 
-struct Entry {
+struct alignas(64) Entry {
+	// Identity is protected by the registry mutex and unchanged while running.
 	px4::WorkItem *item{nullptr};
 	uint32_t target{0};
 	uint16_t instance{0};
-	uint64_t generation{0};
-	px4::TriggerMode mode{px4::TriggerMode::Native};
-	bool ready{false};
-	bool running{false};
-	bool closing{false};
-	bool retired{false};
-	pthread_t runner{};
+	std::atomic<px4::TriggerMode> mode{px4::TriggerMode::Native};
+	std::atomic<bool> ready{false};
+	std::atomic<bool> running{false};
+	std::atomic<bool> closing{false};
+	// Pin the queue during an automatic callback; shutdown waits before detaching.
+	std::atomic<unsigned> releases{0};
 };
 
-// Fixed capacity includes multi-instance VehicleIMU. No allocation on a trigger.
+static_assert(__atomic_always_lock_free(sizeof(int), nullptr), "trigger state must be lock-free");
+static_assert(__atomic_always_lock_free(sizeof(bool), nullptr), "trigger state must be lock-free");
+static_assert(__atomic_always_lock_free(sizeof(px4::TriggerMode), nullptr), "trigger mode must be lock-free");
+static_assert(__atomic_always_lock_free(sizeof(unsigned), nullptr), "trigger references must be lock-free");
+
 Entry entries[64];
-uint64_t next_generation{0};
+thread_local int running_slot{-1};
+
+void wait_for_releases(Entry &entry)
+{
+	while (entry.releases.load() != 0) { px4_usleep(1000); }
+}
 }
 
 namespace px4
 {
 
+TriggerRegistryLock::TriggerRegistryLock()
+{
+	pthread_once(&registry_once, init_mutex);
+	pthread_mutex_lock(&registry_mutex);
+}
+
+TriggerRegistryLock::~TriggerRegistryLock()
+{
+	pthread_mutex_unlock(&registry_mutex);
+}
+
 WorkItem::~WorkItem()
 {
 	UnregisterManualTrigger();
-	ManualTriggerLock lock;
+	TriggerRegistryLock lock;
 	Deinit();
+	const int slot = _trigger_slot.load();
 
-	if (_trigger_slot >= 0) {
-		auto &entry = entries[_trigger_slot];
-		entry.item = nullptr;
-		entry.retired = true;
-
-		if (!entry.running) { entry = Entry{}; }
+	if (slot >= 0) {
+		// Keep the independent entry alive until EndTriggerRun() has finished.
+		entries[slot].item = nullptr;
 	}
-
 }
 
 bool WorkItem::ChangeWorkQueue(const wq_config_t &config)
 {
-	ManualTriggerLock lock;
+	TriggerRegistryLock lock;
+	const int slot = _trigger_slot.load();
 
-	// A registered target cannot run concurrently on old and new queues.
-	if (_trigger_slot >= 0 && entries[_trigger_slot].running) { return false; }
+	if (slot < 0) { return Init(config); }
 
-	return Init(config);
-}
+	auto &entry = entries[slot];
 
-ManualTriggerLock::ManualTriggerLock()
-{
-	pthread_once(&trigger_once, init_mutex);
-	pthread_mutex_lock(&trigger_mutex);
-}
+	if (entry.closing.exchange(true)) { return false; }
 
-ManualTriggerLock::~ManualTriggerLock()
-{
-	pthread_mutex_unlock(&trigger_mutex);
+	// Close admission, drain queued releases, then check the run flag under the
+	// ordering established by Remove() and BeginTriggerRun()'s queue lock.
+	if (_wq) { _wq->Remove(this); }
+
+	wait_for_releases(entry);
+
+	if (entry.running.load()) {
+		entry.closing.store(false);
+		return false;
+	}
+
+	const bool result = Init(config);
+	entry.closing.store(false);
+	return result;
 }
 
 void WorkItem::RegisterManualTrigger(TriggerTarget target, uint16_t instance)
 {
-	ManualTriggerLock lock;
+	TriggerRegistryLock lock;
 
-	if (_trigger_slot >= 0) { return; }
+	if (_trigger_slot.load() >= 0) { return; }
 
 	for (const auto &entry : entries) {
 		if (entry.item && entry.target == static_cast<uint32_t>(target) && entry.instance == instance) {
@@ -91,13 +114,17 @@ void WorkItem::RegisterManualTrigger(TriggerTarget target, uint16_t instance)
 	}
 
 	for (unsigned i = 0; i < sizeof(entries) / sizeof(entries[0]); ++i) {
-		if (!entries[i].item && !entries[i].running) {
-			entries[i] = Entry{};
-			entries[i].item = this;
-			entries[i].target = static_cast<uint32_t>(target);
-			entries[i].instance = instance;
-			entries[i].generation = ++next_generation;
-			_trigger_slot = i;
+		auto &entry = entries[i];
+
+		if (!entry.item && !entry.running.load()) {
+			entry.item = this;
+			entry.target = static_cast<uint32_t>(target);
+			entry.instance = instance;
+			entry.mode.store(TriggerMode::Native);
+			entry.ready.store(false);
+			entry.closing.store(false);
+			entry.releases.store(0);
+			_trigger_slot.store(i);
 			return;
 		}
 	}
@@ -107,64 +134,84 @@ void WorkItem::RegisterManualTrigger(TriggerTarget target, uint16_t instance)
 
 bool WorkItem::AutomaticSchedulingAllowed() const
 {
+	return TriggerSchedulingAllowed(false, false);
+}
 
-	if (_trigger_slot >= 0) {
-		const auto &entry = entries[_trigger_slot];
-		return !entry.closing && entry.mode == TriggerMode::Native;
-	}
+bool WorkItem::TriggerSchedulingAllowed(bool manual, bool stopping) const
+{
+	const int slot = _trigger_slot.load();
 
-	return true;
+	if (slot < 0 || stopping) { return true; }
+
+	const auto &entry = entries[slot];
+	return !entry.closing.load() && entry.mode.load() == (manual ? TriggerMode::Manual : TriggerMode::Native);
 }
 
 void WorkItem::ScheduleNow()
 {
-	ManualTriggerLock lock;
+	const int slot = _trigger_slot.load();
 
-	if (_wq && AutomaticSchedulingAllowed()) { _wq->Add(this); }
+	if (slot < 0) {
+		if (_wq) { _wq->Add(this); }
+
+		return;
+	}
+
+	auto &entry = entries[slot];
+	entry.releases.fetch_add(1);
+
+	if (AutomaticSchedulingAllowed() && _wq) { _wq->Add(this); }
+
+	entry.releases.fetch_sub(1);
 }
 
 void WorkItem::ScheduleForStop()
 {
-	ManualTriggerLock lock;
+	// Shutdown is a lifecycle operation, serialized with queue migration and UDP
+	// commands. Normal message releases never enter this path.
+	TriggerRegistryLock lock;
+	const int slot = _trigger_slot.load();
 
-	if (_trigger_slot >= 0) { entries[_trigger_slot].closing = true; }
+	if (slot >= 0) {
+		entries[slot].closing.store(true);
+		entries[slot].ready.store(false);
+	}
 
-
-	if (_wq) { _wq->Add(this); }
+	if (_wq) { _wq->Add(this, false, true); }
 }
 
 TriggerResult WorkItem::TriggerCommand(uint32_t target, uint16_t instance, bool set_mode, TriggerMode mode)
 {
-	ManualTriggerLock lock;
+	// Only command processing and lifecycle management use this mutex. Native
+	// callbacks and workers never acquire it, including unregistered WorkItems.
+	TriggerRegistryLock lock;
 
 	for (auto &entry : entries) {
 		if (!entry.item || entry.target != target || entry.instance != instance) { continue; }
 
-		if (entry.closing) { return TriggerResult::Stopping; }
+		if (entry.closing.load()) { return TriggerResult::Stopping; }
 
-		if (!entry.ready || !entry.item->_wq) { return TriggerResult::NotReady; }
+		if (!entry.ready.load() || !entry.item->_wq) { return TriggerResult::NotReady; }
 
 		if (!set_mode) {
-			if (entry.mode != TriggerMode::Manual) { return TriggerResult::WrongMode; }
+			if (entry.mode.load() != TriggerMode::Manual) { return TriggerResult::WrongMode; }
 
-			entry.item->_wq->Add(entry.item);
+			entry.item->_wq->Add(entry.item, true);
 			return TriggerResult::Accepted;
 		}
 
 		if (mode != TriggerMode::Native && mode != TriggerMode::Manual) { return TriggerResult::BadCommand; }
 
-		if (entry.mode == mode) { return TriggerResult::Ok; }
+		if (entry.mode.load() == mode) { return TriggerResult::Ok; }
 
-		// Do not wait while holding lifecycle/module locks. Caller can explicitly retry.
-		if (entry.running) { return TriggerResult::Busy; }
-
-		entry.mode = mode;
+		// Running work is allowed to finish. The queue admission check and Remove
+		// share the existing queue lock; no stale native insertion can follow it.
+		entry.mode.store(mode);
 		entry.item->CancelAutomaticSchedule();
 		entry.item->_wq->Remove(entry.item);
 
 		if (mode == TriggerMode::Native) {
 			entry.item->ResumeAutomaticSchedule();
-			// One native run re-arms module-specific backup timers and subscriptions.
 			entry.item->ScheduleNow();
 		}
 
@@ -176,14 +223,15 @@ TriggerResult WorkItem::TriggerCommand(uint32_t target, uint16_t instance, bool 
 
 TriggerRunTicket WorkItem::BeginTriggerRun()
 {
+	// Called with this item's queue lock held, before a concurrent Remove().
 	TriggerRunTicket ticket;
+	const int slot = _trigger_slot.load();
 
-	if (_trigger_slot >= 0) {
-		auto &entry = entries[_trigger_slot];
-		entry.running = true;
-		entry.runner = pthread_self();
-		ticket.slot = _trigger_slot;
-		ticket.generation = entry.generation;
+	if (slot >= 0) {
+		auto &entry = entries[slot];
+		entry.running.store(true);
+		running_slot = slot;
+		ticket.slot = slot;
 	}
 
 	return ticket;
@@ -191,53 +239,37 @@ TriggerRunTicket WorkItem::BeginTriggerRun()
 
 void WorkItem::EndTriggerRun(const TriggerRunTicket &ticket)
 {
-	ManualTriggerLock lock;
+	if (ticket.slot < 0) { return; }
 
-	if (ticket.slot >= 0) {
-		auto &entry = entries[ticket.slot];
-
-		if (entry.generation == ticket.generation) {
-			entry.running = false;
-			entry.ready = !entry.closing;
-
-			if (entry.retired) { entry = Entry{}; }
-		}
-	}
-
+	auto &entry = entries[ticket.slot];
+	running_slot = -1;
+	entry.ready.store(!entry.closing.load());
+	// Last access: the registry may reuse this entry after this store, even if
+	// Run() deleted its WorkItem. No object pointer or registry mutex is needed.
+	entry.running.store(false);
 }
 
 void WorkItem::UnregisterManualTrigger()
 {
+	const int slot = _trigger_slot.load();
 
-	// A Run() may delete itself. Never wait for that same worker thread.
-	for (;;) {
-		bool wait = false;
-		{
-			ManualTriggerLock lock;
+	if (slot < 0) { return; }
 
-			if (_trigger_slot < 0) { return; }
-
-			auto &entry = entries[_trigger_slot];
-			entry.closing = true;
-			entry.ready = false;
-
-			if (_wq) { _wq->Remove(this); }
-
-			wait = entry.running && !pthread_equal(entry.runner, pthread_self());
-		}
-
-		if (!wait) { break; }
-
-		px4_usleep(1000);
-	}
-
+	auto &entry = entries[slot];
 	{
-		ManualTriggerLock lock;
-		CancelAutomaticSchedule();
+		TriggerRegistryLock lock;
+		entry.closing.store(true);
+		entry.ready.store(false);
+
+		if (_wq) { _wq->Remove(this); }
 	}
 
-	// A timer callback may already be outside the HRT queue waiting for our lock.
-	// Wait without the trigger lock before derived state / hrt_call can disappear.
+	// Never hold registry or timer locks while waiting for a worker/callback.
+	wait_for_releases(entry);
+
+	while (running_slot != slot && entry.running.load()) { px4_usleep(1000); }
+
+	CancelAutomaticSchedule();
 	WaitForAutomaticSchedule();
 }
 

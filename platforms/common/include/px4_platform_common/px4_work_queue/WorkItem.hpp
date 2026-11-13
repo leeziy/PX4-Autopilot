@@ -106,7 +106,7 @@ protected:
 	void RegisterManualTrigger(TriggerTarget target, uint16_t instance = 0);
 	// Call before derived members are destroyed / a sensor's Stop() detaches it.
 	void UnregisterManualTrigger();
-	// Caller holds ManualTriggerLock when combining this with a timer operation.
+	// Atomic mode check; timer helpers additionally hold their own timer mutex.
 	bool AutomaticSchedulingAllowed() const;
 	virtual void CancelAutomaticSchedule() {}
 	virtual void ResumeAutomaticSchedule() {}
@@ -138,6 +138,8 @@ protected:
 
 	friend void WorkQueue::Run();
 #if defined(CONFIG_MODULES_TRIGGER_BRIDGE)
+	friend class WorkQueue;
+	bool TriggerSchedulingAllowed(bool manual, bool stopping) const;
 	TriggerRunTicket BeginTriggerRun();
 	static void EndTriggerRun(const TriggerRunTicket &ticket);
 #endif
@@ -166,7 +168,7 @@ private:
 
 	WorkQueue	*_wq{nullptr};
 #if defined(CONFIG_MODULES_TRIGGER_BRIDGE)
-	int _trigger_slot {-1};
+	std::atomic<int> _trigger_slot {-1};
 #endif
 
 };

@@ -93,6 +93,7 @@ private:
 
 	hrt_call	_call{};
 #if defined(CONFIG_MODULES_TRIGGER_BRIDGE)
+	pthread_mutex_t _schedule_mutex = PTHREAD_MUTEX_INITIALIZER;
 	enum class ScheduleKind { None, Delayed, Interval, At };
 	ScheduleKind _requested_schedule{ScheduleKind::None};
 	hrt_abstime _requested_time{0};
