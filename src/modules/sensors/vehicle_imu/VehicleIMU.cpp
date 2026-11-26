@@ -168,11 +168,11 @@ bool VehicleIMU::ParametersUpdate(bool force)
 }
 
 #include <unistd.h>
-#include <sys/syscall.h>
+#include <px4_platform_common/trace_marker.h>
 #include <stdint.h>
 void VehicleIMU::Run()
 {
-	syscall(SYS_kill, 0x11111240, 0);
+	px4::TraceMarkerScope trace_marker{0x11111300};
 	const hrt_abstime now_us = hrt_absolute_time();
 
 	const bool parameters_updated = ParametersUpdate();
@@ -281,7 +281,6 @@ void VehicleIMU::Run()
 			SensorCalibrationSaveGyro();
 		}
 	}
-	syscall(SYS_kill, 0x11111241, 0);
 }
 
 bool VehicleIMU::UpdateAccel()

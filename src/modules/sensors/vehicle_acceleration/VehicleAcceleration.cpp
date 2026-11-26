@@ -208,11 +208,11 @@ void VehicleAcceleration::ParametersUpdate(bool force)
 }
 
 #include <unistd.h>
-#include <sys/syscall.h>
+#include <px4_platform_common/trace_marker.h>
 #include <stdint.h>
 void VehicleAcceleration::Run()
 {
-	syscall(SYS_kill, 0x11111260, 0);
+	px4::TraceMarkerScope trace_marker{0x11111320};
 	// backup schedule
 	ScheduleDelayed(10_ms);
 
@@ -230,7 +230,6 @@ void VehicleAcceleration::Run()
 		CheckAndUpdateFilters();
 
 		if (!PX4_ISFINITE(_filter_sample_rate)) {
-			syscall(SYS_kill, 0x11111261, 0);
 			return;
 		}
 	}
@@ -262,12 +261,10 @@ void VehicleAcceleration::Run()
 				accel_filtered.copyTo(v_acceleration.xyz);
 				v_acceleration.timestamp = hrt_absolute_time();
 				_vehicle_acceleration_pub.publish(v_acceleration);
-				syscall(SYS_kill, 0x11111261, 0);
 				return;
 			}
 		}
 	}
-	syscall(SYS_kill, 0x11111261, 0);
 }
 
 void VehicleAcceleration::PrintStatus()

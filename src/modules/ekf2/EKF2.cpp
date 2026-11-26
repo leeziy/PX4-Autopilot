@@ -398,7 +398,7 @@ int EKF2::print_status(bool verbose)
 }
 
 #include <unistd.h>
-#include <sys/syscall.h>
+#include <px4_platform_common/trace_marker.h>
 #include <stdint.h>
 void EKF2::Run()
 {
@@ -408,7 +408,7 @@ void EKF2::Run()
 
 		return;
 	}
-	syscall(SYS_kill, 0x11111300, 0);
+	px4::TraceMarkerScope trace_marker{0x11111360};
 	// check for parameter updates
 	if (_parameter_update_sub.updated() || !_callback_registered) {
 		// clear update
@@ -762,7 +762,6 @@ void EKF2::Run()
 
 	// re-schedule as backup timeout
 	ScheduleDelayed(100_ms);
-	syscall(SYS_kill, 0x11111301, 0);
 }
 
 void EKF2::VerifyParams()

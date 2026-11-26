@@ -331,7 +331,7 @@ PositionControlStates MulticopterPositionControl::set_vehicle_states(const vehic
 }
 
 #include <unistd.h>
-#include <sys/syscall.h>
+#include <px4_platform_common/trace_marker.h>
 #include <stdint.h>
 void MulticopterPositionControl::Run()
 {
@@ -340,7 +340,7 @@ void MulticopterPositionControl::Run()
 		exit_and_cleanup();
 		return;
 	}
-	syscall(SYS_kill, 0x11111350, 0);
+	px4::TraceMarkerScope trace_marker{0x11111380};
 	// reschedule backup
 	ScheduleDelayed(100_ms);
 
@@ -560,7 +560,6 @@ void MulticopterPositionControl::Run()
 	}
 
 	perf_end(_cycle_perf);
-	syscall(SYS_kill, 0x11111351, 0);
 }
 
 trajectory_setpoint_s MulticopterPositionControl::generateFailsafeSetpoint(const hrt_abstime &now,

@@ -98,7 +98,7 @@ bool PWMSim::updateOutputs(bool stop_motors, uint16_t outputs[MAX_ACTUATORS], un
 }
 
 #include <unistd.h>
-#include <sys/syscall.h>
+#include <px4_platform_common/trace_marker.h>
 #include <stdint.h>
 void PWMSim::Run()
 {
@@ -109,7 +109,7 @@ void PWMSim::Run()
 		exit_and_cleanup();
 		return;
 	}
-	syscall(SYS_kill, 0x11111380, 0);
+	px4::TraceMarkerScope trace_marker{0x111113c0};
 	_mixing_output.update();
 
 	// check for parameter updates
@@ -121,7 +121,6 @@ void PWMSim::Run()
 
 	// check at end of cycle (updateSubscriptions() can potentially change to a different WorkQueue thread)
 	_mixing_output.updateSubscriptions(false);
-	syscall(SYS_kill, 0x11111381, 0);
 }
 
 int PWMSim::task_spawn(int argc, char *argv[])

@@ -133,11 +133,11 @@ bool VehicleAirData::ParametersUpdate(bool force)
 }
 
 #include <unistd.h>
-#include <sys/syscall.h>
+#include <px4_platform_common/trace_marker.h>
 #include <stdint.h>
 void VehicleAirData::Run()
 {
-	syscall(SYS_kill, 0x11111280, 0);
+	px4::TraceMarkerScope trace_marker{0x11111340};
 	perf_begin(_cycle_perf);
 
 	const hrt_abstime time_now_us = hrt_absolute_time();
@@ -304,7 +304,6 @@ void VehicleAirData::Run()
 	ScheduleDelayed(50_ms);
 
 	perf_end(_cycle_perf);
-	syscall(SYS_kill, 0x11111281, 0);
 }
 
 void VehicleAirData::CheckFailover(const hrt_abstime &time_now_us)

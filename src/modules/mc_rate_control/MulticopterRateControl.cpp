@@ -98,7 +98,7 @@ MulticopterRateControl::parameters_updated()
 }
 
 #include <unistd.h>
-#include <sys/syscall.h>
+#include <px4_platform_common/trace_marker.h>
 #include <stdint.h>
 void
 MulticopterRateControl::Run()
@@ -108,7 +108,7 @@ MulticopterRateControl::Run()
 		exit_and_cleanup();
 		return;
 	}
-	syscall(SYS_kill, 0x11111330, 0);
+	px4::TraceMarkerScope trace_marker{0x111113a0};
 	perf_begin(_loop_perf);
 
 	// Check if parameters have changed
@@ -266,7 +266,6 @@ MulticopterRateControl::Run()
 	}
 
 	perf_end(_loop_perf);
-	syscall(SYS_kill, 0x11111331, 0);
 }
 
 void MulticopterRateControl::updateActuatorControlsStatus(const vehicle_torque_setpoint_s &vehicle_torque_setpoint,

@@ -94,7 +94,7 @@ void MulticopterHoverThrustEstimator::updateParams()
 }
 
 #include <unistd.h>
-#include <sys/syscall.h>
+#include <px4_platform_common/trace_marker.h>
 #include <stdint.h>
 void MulticopterHoverThrustEstimator::Run()
 {
@@ -103,7 +103,7 @@ void MulticopterHoverThrustEstimator::Run()
 		exit_and_cleanup();
 		return;
 	}
-	syscall(SYS_kill, 0x11111310, 0);
+	px4::TraceMarkerScope trace_marker{0x11111370};
 	if (_vehicle_land_detected_sub.updated()) {
 		vehicle_land_detected_s vehicle_land_detected;
 
@@ -214,7 +214,6 @@ void MulticopterHoverThrustEstimator::Run()
 	}
 
 	perf_end(_cycle_perf);
-	syscall(SYS_kill, 0x11111311, 0);
 }
 
 void MulticopterHoverThrustEstimator::publishStatus(const hrt_abstime &timestamp_sample)

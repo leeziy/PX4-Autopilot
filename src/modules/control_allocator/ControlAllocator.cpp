@@ -297,7 +297,7 @@ ControlAllocator::update_effectiveness_source()
 }
 
 #include <unistd.h>
-#include <sys/syscall.h>
+#include <px4_platform_common/trace_marker.h>
 #include <stdint.h>
 void
 ControlAllocator::Run()
@@ -308,7 +308,7 @@ ControlAllocator::Run()
 		exit_and_cleanup();
 		return;
 	}
-	syscall(SYS_kill, 0x11111370, 0);
+	px4::TraceMarkerScope trace_marker{0x111113b0};
 	perf_begin(_loop_perf);
 
 #ifndef ENABLE_LOCKSTEP_SCHEDULER // Backup schedule would interfere with lockstep
@@ -466,7 +466,6 @@ ControlAllocator::Run()
 	}
 
 	perf_end(_loop_perf);
-	syscall(SYS_kill, 0x11111371, 0);
 }
 
 void

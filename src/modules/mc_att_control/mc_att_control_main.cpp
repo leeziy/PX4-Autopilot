@@ -195,7 +195,7 @@ MulticopterAttitudeControl::generate_attitude_setpoint(const Quatf &q, float dt,
 }
 
 #include <unistd.h>
-#include <sys/syscall.h>
+#include <px4_platform_common/trace_marker.h>
 #include <stdint.h>
 void
 MulticopterAttitudeControl::Run()
@@ -205,7 +205,7 @@ MulticopterAttitudeControl::Run()
 		exit_and_cleanup();
 		return;
 	}
-	syscall(SYS_kill, 0x11111340, 0);
+	px4::TraceMarkerScope trace_marker{0x11111390};
 	perf_begin(_loop_perf);
 
 	// Check if parameters have changed
@@ -363,7 +363,6 @@ MulticopterAttitudeControl::Run()
 	}
 
 	perf_end(_loop_perf);
-	syscall(SYS_kill, 0x11111341, 0);
 }
 
 int MulticopterAttitudeControl::task_spawn(int argc, char *argv[])
